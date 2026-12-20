@@ -1,5 +1,6 @@
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional
 
 from google import genai
@@ -47,7 +48,7 @@ class BaseAgent:
 
     def __init__(self, api_key: str, model: Optional[str] = None):
         self.client = genai.Client(api_key=api_key)
-        default_list = ROLE_MODELS.get(self.role_key, ["gemini-4-hydrogen", "gemini-3.8-flash"])
+        default_list = ROLE_MODELS.get(self.role_key, ["gemini-helium", "gemini-3.8-flash"])
         self.model_candidates = [model] + [m for m in default_list if m != model] if model else default_list
         self.active_model = self.model_candidates[0]
 
@@ -55,14 +56,18 @@ class BaseAgent:
         last_error: Optional[Exception] = None
         for candidate in self.model_candidates:
             try:
+                config_kwargs: Dict[str, Any] = {
+                    "system_instruction": system_prompt,
+                    "response_mime_type": "application/json",
+                    "temperature": 0.7,
+                }
+                if candidate == "gemini-helium":
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+
                 response = self.client.models.generate_content(
                     model=candidate,
                     contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_prompt,
-                        response_mime_type="application/json",
-                        temperature=0.7,
-                    ),
+                    config=types.GenerateContentConfig(**config_kwargs),
                 )
                 self.active_model = candidate
                 return _parse_json_response(response.text or "{}")
@@ -83,9 +88,13 @@ lalu mengubahnya menjadi ide konten yang relevan, praktis, dan berpotensi viral/
 Selalu balas dalam format JSON valid."""
 
     def find_trending_ideas(self, focus_keyword: str = "keuangan pekerja gaji", count: int = 5) -> List[Dict[str, str]]:
-        google_trends = get_google_trends_id(limit=10)
-        news_items = search_news(f"{focus_keyword} Indonesia terbaru", max_results=6)
-        web_items = search_web(f"isu keuangan pekerja karyawan indonesia viral {focus_keyword}", max_results=5)
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            f_trends = executor.submit(get_google_trends_id, 10)
+            f_news = executor.submit(search_news, f"{focus_keyword} Indonesia terbaru", 6)
+            f_web = executor.submit(search_web, f"isu keuangan pekerja karyawan indonesia viral {focus_keyword}", 5)
+            google_trends = f_trends.result()
+            news_items = f_news.result()
+            web_items = f_web.result()
 
         context = {
             "google_trends_indonesia": google_trends,
@@ -129,14 +138,18 @@ Jangan mengarang angka statistik palsu; gunakan hanya fakta dari hasil pencarian
 Selalu balas dalam format JSON valid."""
 
     def research_topic(self, topic: str, custom_angle: str = "") -> Dict[str, Any]:
-        web_results = search_web(f"{topic} Indonesia pekerja", max_results=6)
-        news_results = search_news(topic, max_results=4)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            f_web = executor.submit(search_web, f"{topic} Indonesia pekerja", 5)
+            f_news = executor.submit(search_news, topic, 4)
+            web_results = f_web.result()
+            news_results = f_news.result()
 
+        urls = [item.get("url", "") for item in web_results[:2] if item.get("url")]
         page_snippets = []
-        for item in web_results[:2]:
-            url = item.get("url", "")
-            if url:
-                summary = fetch_page_summary(url, max_chars=1500)
+        if urls:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                summaries = list(executor.map(lambda u: fetch_page_summary(u, max_chars=1500), urls))
+            for url, summary in zip(urls, summaries):
                 if summary:
                     page_snippets.append({"url": url, "content": summary})
 

@@ -84,7 +84,7 @@ def get_autocomplete_keywords(seed_keyword: str) -> List[str]:
     try:
         url = "https://suggestqueries.google.com/complete/search"
         params = {"client": "firefox", "hl": "id", "gl": "id", "q": seed_keyword}
-        resp = requests.get(url, params=params, headers=HEADERS, timeout=8)
+        resp = requests.get(url, params=params, headers=HEADERS, timeout=3)
         resp.raise_for_status()
         data = resp.json()
         if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
@@ -99,7 +99,7 @@ def fetch_page_summary(url: str, max_chars: int = 2000) -> str:
     if not url or not url.startswith("http"):
         return ""
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=10)
+        resp = requests.get(url, headers=HEADERS, timeout=4)
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
         for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
