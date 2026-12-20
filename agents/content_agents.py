@@ -16,11 +16,11 @@ from tools.sheets_tool import ContentBankStorage
 
 
 ROLE_MODELS = {
-    "trend": ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"],
-    "research": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
-    "scriptwriter": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
-    "seo": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
-    "qa": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+    "trend": ["gemini-3.5-flash-lite", "gemini-helium", "gemini-3.8-flash"],
+    "research": ["gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen"],
+    "scriptwriter": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"],
+    "seo": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"],
+    "qa": ["gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen"],
 }
 
 

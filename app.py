@@ -117,11 +117,11 @@ with st.sidebar:
     with st.expander("🤖 Model AI per Role"):
         st.markdown(
             "- **Trend Agent:** `gemini-3.5-flash-lite` *(cepat & kuota tinggi)*\n"
-            "- **Research Agent:** `gemini-3.8-flash` *(analisis & riset kuat)*\n"
-            "- **Scriptwriter Agent:** `gemini-4-hydrogen` *(kreatif & storytelling)*\n"
-            "- **Caption & SEO Agent:** `gemini-4-hydrogen` *(copywriting natural)*\n"
-            "- **QA / QC Agent:** `gemini-3.8-flash` *(cek kualitas & brand voice)*\n"
-            "\n*Dilengkapi auto-fallback jika kuota harian salah satu model penuh.*"
+            "- **Research Agent:** `gemini-helium` *(rilis terbaru, cepat & akurat)*\n"
+            "- **Scriptwriter Agent:** `gemini-helium` *(penerus Hydrogen, kreatif & hemat token)*\n"
+            "- **Caption & SEO Agent:** `gemini-helium` *(copywriting natural)*\n"
+            "- **QA / QC Agent:** `gemini-helium` *(cek kualitas & brand voice)*\n"
+            "\n*Dilengkapi auto-fallback ke `gemini-4-hydrogen` / `gemini-3.8-flash` jika kuota penuh.*"
         )
 
 
