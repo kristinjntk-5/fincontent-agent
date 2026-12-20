@@ -114,6 +114,15 @@ with st.sidebar:
                     toml_lines.append(f"{k} = {json.dumps(v)}")
             st.code("\n".join(toml_lines), language="toml")
 
+    with st.expander("🤖 Model AI per Role"):
+        st.markdown(
+            "- **Trend Agent:** `gemini-3.5-flash-lite` *(cepat & kuota tinggi)*\n"
+            "- **Research Agent:** `gemini-3.8-flash` *(analisis & riset kuat)*\n"
+            "- **Scriptwriter Agent:** `gemini-4-hydrogen` *(kreatif & storytelling)*\n"
+            "- **Caption & SEO Agent:** `gemini-4-hydrogen` *(copywriting natural)*\n"
+            "\n*Dilengkapi auto-fallback jika kuota harian salah satu model penuh.*"
+        )
+
 
 # --- HEADER ---
 st.title("💸 FinContent AI — Studio Konten Keuangan Pekerja")

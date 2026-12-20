@@ -15,7 +15,12 @@ from tools.search_tool import (
 from tools.sheets_tool import ContentBankStorage
 
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+ROLE_MODELS = {
+    "trend": ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"],
+    "research": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+    "scriptwriter": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    "seo": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+}
 
 
 def _parse_json_response(text: str) -> Dict[str, Any]:
@@ -37,25 +42,38 @@ def _parse_json_response(text: str) -> Dict[str, Any]:
 
 
 class BaseAgent:
-    def __init__(self, api_key: str, model: str = DEFAULT_MODEL):
+    role_key: str = "research"
+
+    def __init__(self, api_key: str, model: Optional[str] = None):
         self.client = genai.Client(api_key=api_key)
-        self.model = model
+        default_list = ROLE_MODELS.get(self.role_key, ["gemini-4-hydrogen", "gemini-3.8-flash"])
+        self.model_candidates = [model] + [m for m in default_list if m != model] if model else default_list
+        self.active_model = self.model_candidates[0]
 
     def _generate_json(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                response_mime_type="application/json",
-                temperature=0.7,
-            ),
-        )
-        return _parse_json_response(response.text or "{}")
+        last_error: Optional[Exception] = None
+        for candidate in self.model_candidates:
+            try:
+                response = self.client.models.generate_content(
+                    model=candidate,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        response_mime_type="application/json",
+                        temperature=0.7,
+                    ),
+                )
+                self.active_model = candidate
+                return _parse_json_response(response.text or "{}")
+            except Exception as e:
+                last_error = e
+                continue
+        raise RuntimeError(f"Semua kandidat model gagal untuk role {self.role_key}: {last_error}")
 
 
 class TrendAgent(BaseAgent):
     """Agent 1: Memantau tren Indonesia & mengusulkan ide konten edukasi keuangan pekerja."""
+    role_key = "trend"
 
     SYSTEM_PROMPT = """Kamu adalah Trend Strategist khusus konten media sosial (Instagram & TikTok)
 di niche Edukasi Keuangan Pribadi untuk Pekerja Indonesia.
@@ -101,6 +119,7 @@ Balas dengan JSON berstruktur:
 
 class ResearchAgent(BaseAgent):
     """Agent 2: Melakukan riset informasi mendalam & validasi konteks Indonesia."""
+    role_key = "research"
 
     SYSTEM_PROMPT = """Kamu adalah Financial Content Researcher untuk audiens pekerja Indonesia.
 Tugasmu mengumpulkan fakta, regulasi/aturan lokal (jika ada seperti BPJS, PPh 21, UMR, OJK),
@@ -146,6 +165,7 @@ Balas dengan JSON berstruktur:
 
 class ScriptwriterAgent(BaseAgent):
     """Agent 3: Menulis script Short Video (Reels/TikTok) atau Carousel Photo (IG)."""
+    role_key = "scriptwriter"
 
     SYSTEM_PROMPT = """Kamu adalah Senior Social Media Scriptwriter spesialis edukasi keuangan pekerja Indonesia.
 Kamu ahli membuat konten Instagram (Reels & Carousel) dan TikTok yang punya hook kuat dalam 3 detik pertama,
@@ -216,6 +236,7 @@ Research Brief:
 
 class CaptionSEOAgent(BaseAgent):
     """Agent 4: Menulis Caption & Optimasi Social SEO (Instagram & TikTok)."""
+    role_key = "seo"
 
     SYSTEM_PROMPT = """Kamu adalah Social Media Copywriter & Social SEO Specialist untuk Instagram dan TikTok Indonesia.
 Kamu paham cara kerja algoritma pencarian di Instagram & TikTok (penempatan kata kunci di awal caption,
@@ -263,7 +284,7 @@ Balas dengan JSON berstruktur:
 class ContentOrchestrator:
     """Mengorkestrasi kolaborasi antar-agent dan sinkronisasi ke Bank Konten."""
 
-    def __init__(self, api_key: str, model: str = DEFAULT_MODEL):
+    def __init__(self, api_key: str, model: Optional[str] = None):
         self.trend_agent = TrendAgent(api_key=api_key, model=model)
         self.research_agent = ResearchAgent(api_key=api_key, model=model)
         self.script_agent = ScriptwriterAgent(api_key=api_key, model=model)
