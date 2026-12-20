@@ -4,6 +4,7 @@ from .content_agents import (
     ScriptwriterAgent,
     CaptionSEOAgent,
     QAAgent,
+    CarouselDesignAgent,
     ContentOrchestrator,
 )
 
@@ -13,5 +14,6 @@ __all__ = [
     "ScriptwriterAgent",
     "CaptionSEOAgent",
     "QAAgent",
+    "CarouselDesignAgent",
     "ContentOrchestrator",
 ]

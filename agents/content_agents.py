@@ -22,6 +22,7 @@ ROLE_MODELS = {
     "scriptwriter": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"],
     "seo": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"],
     "qa": ["gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen"],
+    "design": ["gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen"],
 }
 
 
@@ -340,6 +341,50 @@ Balas dengan JSON berstruktur:
 }}"""
 
         return self._generate_json(self.SYSTEM_PROMPT, user_prompt)
+
+
+class CarouselDesignAgent(BaseAgent):
+    """Agent 6: Menganalisis foto pengguna (Vision) untuk menentukan posisi tipografi Carousel terbaik."""
+    role_key = "design"
+
+    SYSTEM_PROMPT = """Kamu adalah Art Director untuk Carousel Instagram.
+Tugasmu melihat foto yang di-upload pengguna dan menentukan di mana posisi teks paling aman (agar tidak menutupi wajah atau objek utama),
+serta seberapa gelap lapisan scrim agar teks putih tetap kontras dan nyaman dibaca.
+Selalu balas dalam format JSON valid."""
+
+    def analyze_image_layout(self, pil_image: Any) -> Dict[str, Any]:
+        prompt = """Analisis foto ini untuk dijadikan latar belakang slide Carousel Instagram (rasio 4:5).
+Tentukan:
+1. "position": Pilih satu area paling kosong/aman untuk teks: "top" | "center" | "bottom".
+2. "scrim_darkness": Angka antara 0.55 sampai 0.88 (lebih tinggi jika foto terang/ramai, lebih rendah jika foto sudah gelap).
+3. "reason": Alasan singkat dalam bahasa Indonesia.
+
+Balas dalam format JSON:
+{
+  "position": "bottom",
+  "scrim_darkness": 0.78,
+  "reason": "..."
+}"""
+        for candidate in self.model_candidates:
+            try:
+                config_kwargs: Dict[str, Any] = {
+                    "system_instruction": self.SYSTEM_PROMPT,
+                    "response_mime_type": "application/json",
+                    "temperature": 0.3,
+                }
+                if candidate == "gemini-helium":
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+
+                response = self.client.models.generate_content(
+                    model=candidate,
+                    contents=[prompt, pil_image],
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+                self.active_model = candidate
+                return _parse_json_response(response.text or "{}")
+            except Exception:
+                continue
+        return {"position": "bottom", "scrim_darkness": 0.78, "reason": "Menggunakan layout default (bawah)."}
 
 
 class ContentOrchestrator:

@@ -1,11 +1,18 @@
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
+import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
+from PIL import Image
 
-from agents.content_agents import ContentOrchestrator
+from agents.content_agents import CarouselDesignAgent, ContentOrchestrator
+from tools.carousel_renderer import (
+    parse_script_to_slides,
+    render_carousel_slide,
+    slides_to_zip_bytes,
+)
 from tools.sheets_tool import ContentBankStorage
 
 
@@ -132,11 +139,12 @@ st.markdown(
     "(Instagram & TikTok) yang tersinkron ke **Bank Konten**."
 )
 
-tab_trend, tab_create, tab_bank, tab_settings = st.tabs([
+tab_trend, tab_create, tab_bank, tab_settings, tab_design = st.tabs([
     "🔥 1. Radar Tren & Bank Ide",
     "🎬 2. Buat Konten (Multi-Agent)",
     "📊 3. Bank Konten",
     "⚙️ 4. Brand Voice & Panduan",
+    "🎨 5. Desain Carousel",
 ])
 
 
@@ -421,3 +429,147 @@ with tab_settings:
    - Di menu **Settings → Secrets**, masukkan `GEMINI_API_KEY`, `GOOGLE_SHEET_URL`, dan isi `[gcp_service_account]`.
    - Selesai! Anda akan mendapatkan link website pribadi yang bisa dibuka dari HP maupun laptop mana saja.
 """)
+
+
+# --- TAB 5: DESAIN CAROUSEL (TYPOGRAPHY) ---
+with tab_design:
+    st.subheader("🎨 Desain Carousel Otomatis (Opsi A: Vision AI + Tipografi Tajam)")
+    st.caption(
+        "Upload foto Anda, lalu AI Vision (`gemini-helium`) akan mencari area kosong terbaik di foto agar "
+        "tipografi Carousel (1080×1350 px) tidak menutupi wajah/objek penting."
+    )
+
+    slide_source = st.radio(
+        "Ambil Teks Slide Dari:",
+        ["Hasil Terakhir (Tab 2)", "Bank Konten", "Tulis / Edit Manual"],
+        horizontal=True,
+    )
+
+    slides_data: List[Dict[str, str]] = []
+    if slide_source == "Hasil Terakhir (Tab 2)":
+        last_out = st.session_state.get("last_output", {})
+        raw_slides = last_out.get("script", {}).get("slides", [])
+        if raw_slides:
+            slides_data = [
+                {"headline": str(s.get("headline", "")), "isi_teks": str(s.get("isi_teks", ""))}
+                for s in raw_slides
+            ]
+        else:
+            st.info("Belum ada script Carousel di sesi ini. Buat dulu di Tab 2 atau pilih **Bank Konten** / **Manual**.")
+    elif slide_source == "Bank Konten":
+        df_carousel = storage.load_all()
+        if not df_carousel.empty:
+            has_script = df_carousel[df_carousel["script"].astype(str).str.contains("Slide", case=False, na=False)]
+            if not has_script.empty:
+                c_opts = {
+                    f"{row['topik']} (ID: {row['id']})": str(row["script"])
+                    for _, row in has_script.iloc[::-1].iterrows()
+                }
+                picked = st.selectbox("Pilih konten Carousel dari Bank Konten:", list(c_opts.keys()))
+                slides_data = parse_script_to_slides(c_opts[picked])
+            else:
+                st.info("Belum ada script format Carousel di Bank Konten.")
+
+    if not slides_data:
+        slides_data = [
+            {"headline": "Gaji UMR Jakarta Susah Nabung?", "isi_teks": "Coba trik 3 pos rekening ini biar gajian nggak cuma numpang lewat."},
+            {"headline": "1. Pos Biaya Hidup (60%)", "isi_teks": "Langsung pisahkan untuk kos, makan, dan transport di hari gajian."},
+            {"headline": "2. Pos Dana Darurat (20%)", "isi_teks": "Autodebet ke rekening terpisah atau reksa dana pasar uang."},
+            {"headline": "Mulai Dari Kecil Aja!", "isi_teks": "Yang penting konsisten tiap bulan. Save & share ke teman kantor kamu!"},
+        ]
+
+    st.markdown("**Edit Teks Slide (Opsional):**")
+    edited_df = st.data_editor(
+        pd.DataFrame(slides_data),
+        num_rows="dynamic",
+        use_container_width=True,
+        column_config={
+            "headline": st.column_config.TextColumn("Headline Slide", width="medium"),
+            "isi_teks": st.column_config.TextColumn("Isi Teks Slide", width="large"),
+        },
+    )
+
+    d_col1, d_col2 = st.columns(2)
+    with d_col1:
+        uploaded_photos = st.file_uploader(
+            "Upload Foto Latar Belakang (1 foto untuk semua slide, atau beberapa foto)",
+            type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+        )
+        handle_ig = st.text_input("Handle / Watermark Instagram", value="@keuanganpekerja")
+    with d_col2:
+        pos_mode = st.selectbox(
+            "Posisi Teks di Gambar",
+            ["Otomatis (AI Vision)", "bottom", "center", "top"],
+        )
+        accent_color = st.color_picker("Warna Aksen Badge & Garis", value="#FACC15")
+
+    if st.button("✨ Render Semua Slide Carousel (1080×1350)", type="primary"):
+        clean_slides = edited_df.dropna(how="all").to_dict(orient="records")
+        if not clean_slides:
+            st.error("Minimal harus ada 1 slide.")
+        else:
+            bg_images: List[Image.Image] = []
+            if uploaded_photos:
+                for up in uploaded_photos:
+                    bg_images.append(Image.open(up))
+
+            layout_cache: Dict[int, Dict[str, Any]] = {}
+            if pos_mode == "Otomatis (AI Vision)" and bg_images:
+                if gemini_api_key:
+                    with st.spinner("AI Vision (`gemini-helium`) sedang menganalisis area kosong di foto Anda..."):
+                        designer = CarouselDesignAgent(api_key=gemini_api_key)
+                        for idx, img in enumerate(bg_images):
+                            layout_cache[idx] = designer.analyze_image_layout(img)
+                else:
+                    st.warning("Gemini API Key belum diisi, menggunakan posisi default (`bottom`).")
+
+            rendered_files = []
+            total = len(clean_slides)
+            with st.spinner("Merender tipografi semua slide..."):
+                for i, slide in enumerate(clean_slides, 1):
+                    bg_img = bg_images[(i - 1) % len(bg_images)] if bg_images else None
+                    if pos_mode == "Otomatis (AI Vision)" and bg_images:
+                        info = layout_cache.get((i - 1) % len(bg_images), {})
+                        pos_val = str(info.get("position", "bottom"))
+                        dark_val = float(info.get("scrim_darkness", 0.78))
+                    else:
+                        pos_val = "bottom" if pos_mode == "Otomatis (AI Vision)" else pos_mode
+                        dark_val = 0.78
+
+                    png_bytes = render_carousel_slide(
+                        headline=str(slide.get("headline", "")),
+                        body=str(slide.get("isi_teks", "")),
+                        slide_num=i,
+                        total_slides=total,
+                        bg_image=bg_img,
+                        handle=handle_ig.strip(),
+                        accent_hex=accent_color,
+                        position=pos_val,
+                        scrim_darkness=dark_val,
+                    )
+                    rendered_files.append((f"slide_{i:02d}.png", png_bytes))
+
+            st.session_state["rendered_carousel"] = rendered_files
+            if layout_cache:
+                first_reason = layout_cache[0].get("reason", "")
+                if first_reason:
+                    st.info(f"💡 **AI Vision Layout:** {first_reason}")
+
+    if "rendered_carousel" in st.session_state:
+        rendered = st.session_state["rendered_carousel"]
+        st.success(f"✅ Berhasil merender **{len(rendered)} slide** ukuran 1080×1350 px!")
+        zip_bytes = slides_to_zip_bytes(rendered)
+        st.download_button(
+            "⬇️ Download Semua Slide (.ZIP)",
+            data=zip_bytes,
+            file_name="carousel_instagram.zip",
+            mime="application/zip",
+            type="primary",
+        )
+
+        cols = st.columns(3)
+        for idx, (fname, img_bytes) in enumerate(rendered):
+            with cols[idx % 3]:
+                st.image(img_bytes, caption=fname, use_container_width=True)
+
