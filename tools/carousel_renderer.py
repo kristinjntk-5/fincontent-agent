@@ -4,22 +4,24 @@ import re
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 
 CANVAS_W = 1080
 CANVAS_H = 1350
 
+FONT_EXTRABOLD_PATH = os.path.join("assets", "fonts", "PlusJakartaSans-ExtraBold.ttf")
 FONT_BOLD_PATH = os.path.join("assets", "fonts", "PlusJakartaSans-Bold.ttf")
 FONT_REG_PATH = os.path.join("assets", "fonts", "PlusJakartaSans-Regular.ttf")
 
 
 def _load_font(path: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    if os.path.exists(path):
-        try:
-            return ImageFont.truetype(path, size=size)
-        except Exception:
-            pass
+    for candidate in [path, FONT_BOLD_PATH, FONT_REG_PATH]:
+        if os.path.exists(candidate):
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except Exception:
+                pass
     for fallback in [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -32,7 +34,7 @@ def _load_font(path: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.Image
     return ImageFont.load_default()
 
 
-def _hex_to_rgb(hex_color: str, default: Tuple[int, int, int] = (250, 204, 21)) -> Tuple[int, int, int]:
+def _hex_to_rgb(hex_color: str, default: Tuple[int, int, int] = (239, 229, 206)) -> Tuple[int, int, int]:
     cleaned = (hex_color or "").strip().lstrip("#")
     if len(cleaned) == 6:
         try:
@@ -62,11 +64,12 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, 
     return lines
 
 
-def _create_default_gradient() -> Image.Image:
-    base = Image.new("RGB", (CANVAS_W, CANVAS_H), (15, 23, 42))
+def _create_editorial_bg() -> Image.Image:
+    """Latar abu-abu/taupe editorial lembut jika user belum meng-upload foto."""
+    base = Image.new("RGB", (CANVAS_W, CANVAS_H), (128, 125, 118))
     draw = ImageDraw.Draw(base)
-    top_rgb = (15, 23, 42)
-    bot_rgb = (30, 41, 59)
+    top_rgb = (145, 141, 134)
+    bot_rgb = (98, 95, 89)
     for y in range(CANVAS_H):
         ratio = y / CANVAS_H
         r = int(top_rgb[0] * (1 - ratio) + bot_rgb[0] * ratio)
@@ -76,25 +79,152 @@ def _create_default_gradient() -> Image.Image:
     return base
 
 
-def _apply_scrim(image: Image.Image, position: str, darkness: float = 0.78) -> Image.Image:
-    overlay = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    max_alpha = int(max(0.3, min(0.95, darkness)) * 255)
+def _grade_editorial_photo(image: Image.Image, brightness_dim: float = 0.85) -> Image.Image:
+    """Memberikan tone netral/desaturasi halus ala editorial finansial."""
+    img = ImageOps.fit(image.convert("RGB"), (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS)
+    img = ImageEnhance.Color(img).enhance(0.72)
+    img = ImageEnhance.Brightness(img).enhance(brightness_dim)
+    return img
 
-    for y in range(CANVAS_H):
-        t = y / CANVAS_H
-        if position == "top":
-            alpha = int(max_alpha * max(0.25, 1.0 - t * 0.95))
-        elif position == "bottom":
-            alpha = int(max_alpha * max(0.20, (t - 0.1) * 1.15)) if t > 0.1 else int(max_alpha * 0.2)
-            alpha = min(max_alpha, alpha)
-        else:  # center
-            dist = abs(t - 0.5) * 2.0
-            alpha = int(max_alpha * (0.92 - 0.25 * dist))
-        draw.line([(0, y), (CANVAS_W, y)], fill=(10, 15, 28, alpha))
 
-    combined = Image.alpha_composite(image.convert("RGBA"), overlay)
-    return combined.convert("RGB")
+def _draw_text_with_soft_shadow(
+    base_rgba: Image.Image,
+    pos: Tuple[int, int],
+    text: str,
+    font: ImageFont.ImageFont,
+    fill_rgb: Tuple[int, int, int],
+    shadow_alpha: int = 110,
+) -> Image.Image:
+    shadow_layer = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+    s_draw = ImageDraw.Draw(shadow_layer)
+    s_draw.text((pos[0], pos[1] + 4), text, font=font, fill=(10, 10, 12, shadow_alpha))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=8))
+
+    out = Image.alpha_composite(base_rgba, shadow_layer)
+    t_draw = ImageDraw.Draw(out)
+    t_draw.text(pos, text, font=font, fill=(*fill_rgb, 255))
+    return out
+
+
+def render_editorial_slide(
+    headline: str,
+    body: str,
+    slide_num: int,
+    total_slides: int,
+    bg_image: Optional[Image.Image] = None,
+    handle: str = "",
+    cream_hex: str = "#EFE5CE",
+    position: str = "top",
+    scrim_darkness: float = 0.72,
+    cta_badge: str = "Save & Share",
+) -> bytes:
+    """Merender slide bergaya Editorial Minimalist (seperti @hermoneyfinancial):
+    - Slide 1 (Cover): Centered stack + warm cream highlight bar.
+    - Slide Tengah: Left-aligned di area kosong atas/bawah, tanpa box/border.
+    - Slide Terakhir (Outro): Centered headline + subhead + warm cream CTA bar.
+    """
+    dim = max(0.62, min(0.92, 1.25 - (scrim_darkness * 0.5)))
+    if bg_image is not None:
+        canvas = _grade_editorial_photo(bg_image, brightness_dim=dim)
+    else:
+        canvas = _create_editorial_bg()
+
+    canvas_rgba = canvas.convert("RGBA")
+    cream_rgb = _hex_to_rgb(cream_hex, default=(239, 229, 206))
+    white_rgb = (255, 255, 255)
+    charcoal_rgb = (31, 41, 55)
+
+    is_cover = slide_num == 1
+    is_outro = total_slides >= 3 and slide_num == total_slides
+
+    temp_draw = ImageDraw.Draw(canvas_rgba)
+    pad_x = 84
+    max_w = CANVAS_W - (pad_x * 2)
+
+    if is_cover or is_outro:
+        # --- CENTERED COVER / OUTRO LAYOUT ---
+        font_head = _load_font(FONT_EXTRABOLD_PATH, 78 if is_cover else 72)
+        font_sub = _load_font(FONT_REG_PATH, 38)
+        font_pill = _load_font(FONT_BOLD_PATH, 34)
+
+        head_lines = _wrap_text(temp_draw, headline.strip(), font_head, max_w)
+        sub_lines = _wrap_text(temp_draw, body.strip(), font_sub, max_w - 40)
+
+        head_lh = int((78 if is_cover else 72) * 1.12)
+        sub_lh = int(38 * 1.38)
+
+        pill_text = (cta_badge or "Save & Share").strip() if is_outro else ""
+        total_h = (len(head_lines) * head_lh) + 26 + (len(sub_lines) * sub_lh)
+        if pill_text:
+            total_h += 76
+
+        cur_y = max(140, (CANVAS_H - total_h) // 2 - 30)
+
+        for line in head_lines:
+            bbox = temp_draw.textbbox((0, 0), line, font=font_head)
+            lw = bbox[2] - bbox[0]
+            x = (CANVAS_W - lw) // 2
+            canvas_rgba = _draw_text_with_soft_shadow(canvas_rgba, (x, cur_y), line, font_head, cream_rgb)
+            cur_y += head_lh
+
+        cur_y += 18
+        for line in sub_lines:
+            if line:
+                bbox = temp_draw.textbbox((0, 0), line, font=font_sub)
+                lw = bbox[2] - bbox[0]
+                x = (CANVAS_W - lw) // 2
+                canvas_rgba = _draw_text_with_soft_shadow(canvas_rgba, (x, cur_y), line, font_sub, white_rgb)
+            cur_y += sub_lh
+
+        if pill_text:
+            cur_y += 22
+            p_draw = ImageDraw.Draw(canvas_rgba)
+            p_box = p_draw.textbbox((0, 0), pill_text, font=font_pill)
+            pw = (p_box[2] - p_box[0]) + 56
+            ph = (p_box[3] - p_box[1]) + 28
+            px = (CANVAS_W - pw) // 2
+            p_draw.rounded_rectangle([px, cur_y, px + pw, cur_y + ph], radius=10, fill=(*cream_rgb, 255))
+            p_draw.text((px + 28, cur_y + 12), pill_text, font=font_pill, fill=(*charcoal_rgb, 255))
+
+    else:
+        # --- INTERIOR TIP SLIDE (Left-aligned, clean editorial, no box) ---
+        font_head = _load_font(FONT_EXTRABOLD_PATH, 62)
+        font_body = _load_font(FONT_REG_PATH, 38)
+
+        head_lines = _wrap_text(temp_draw, headline.strip(), font_head, max_w)
+        body_lines = _wrap_text(temp_draw, body.strip(), font_body, max_w)
+
+        head_lh = int(62 * 1.15)
+        body_lh = int(38 * 1.42)
+        total_h = (len(head_lines) * head_lh) + 26 + (len(body_lines) * body_lh)
+
+        pos = position if position in ("top", "center", "bottom") else "top"
+        if pos == "bottom":
+            cur_y = max(120, CANVAS_H - 130 - total_h)
+        elif pos == "center":
+            cur_y = max(120, (CANVAS_H - total_h) // 2)
+        else:  # top-left default seperti contoh Slide 3
+            cur_y = 104
+
+        for line in head_lines:
+            canvas_rgba = _draw_text_with_soft_shadow(canvas_rgba, (pad_x, cur_y), line, font_head, cream_rgb)
+            cur_y += head_lh
+
+        cur_y += 22
+        for line in body_lines:
+            if line:
+                canvas_rgba = _draw_text_with_soft_shadow(canvas_rgba, (pad_x, cur_y), line, font_body, white_rgb)
+            cur_y += body_lh
+
+    # Optional subtle watermark hanya jika user mengisi handle
+    if handle.strip():
+        font_h = _load_font(FONT_REG_PATH, 24)
+        w_draw = ImageDraw.Draw(canvas_rgba)
+        w_draw.text((pad_x, CANVAS_H - 64), handle.strip(), font=font_h, fill=(255, 255, 255, 185))
+
+    buf = io.BytesIO()
+    canvas_rgba.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
 
 
 def render_carousel_slide(
@@ -103,91 +233,25 @@ def render_carousel_slide(
     slide_num: int,
     total_slides: int,
     bg_image: Optional[Image.Image] = None,
-    handle: str = "@keuanganpekerja",
-    accent_hex: str = "#FACC15",
-    position: str = "bottom",
-    scrim_darkness: float = 0.78,
+    handle: str = "",
+    accent_hex: str = "#EFE5CE",
+    position: str = "top",
+    scrim_darkness: float = 0.72,
+    cta_badge: str = "Save & Share",
 ) -> bytes:
-    """Merender 1 slide Carousel Instagram (1080x1350 px) dengan tipografi tajam."""
-    if bg_image is not None:
-        canvas = ImageOps.fit(bg_image.convert("RGB"), (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS)
-    else:
-        canvas = _create_default_gradient()
-
-    pos = position if position in ("top", "center", "bottom") else "bottom"
-    canvas = _apply_scrim(canvas, position=pos, darkness=scrim_darkness)
-    draw = ImageDraw.Draw(canvas)
-
-    accent_rgb = _hex_to_rgb(accent_hex)
-    white = (248, 250, 252)
-    muted = (203, 213, 225)
-
-    is_cover = slide_num == 1
-    is_last = slide_num == total_slides
-
-    font_badge = _load_font(FONT_BOLD_PATH, 28)
-    font_head = _load_font(FONT_BOLD_PATH, 66 if is_cover else 54)
-    font_body = _load_font(FONT_REG_PATH, 38 if is_cover else 40)
-    font_footer = _load_font(FONT_BOLD_PATH, 28)
-
-    pad_x = 84
-    max_w = CANVAS_W - (pad_x * 2)
-
-    # Top badge (Slide X / Y)
-    badge_text = f"COVER  •  1/{total_slides}" if is_cover else f"SLIDE {slide_num}/{total_slides}"
-    b_box = draw.textbbox((0, 0), badge_text, font=font_badge)
-    bw = (b_box[2] - b_box[0]) + 44
-    bh = (b_box[3] - b_box[1]) + 24
-    draw.rounded_rectangle([pad_x, 68, pad_x + bw, 68 + bh], radius=24, fill=accent_rgb)
-    draw.text((pad_x + 22, 68 + 10), badge_text, font=font_badge, fill=(15, 23, 42))
-
-    # Wrap headline and body
-    head_lines = _wrap_text(draw, headline.strip(), font_head, max_w)
-    body_lines = _wrap_text(draw, body.strip(), font_body, max_w)
-
-    head_line_h = int((66 if is_cover else 54) * 1.22)
-    body_line_h = int((38 if is_cover else 40) * 1.38)
-
-    total_text_h = (len(head_lines) * head_line_h) + 38 + (len(body_lines) * body_line_h)
-
-    if pos == "top":
-        start_y = 180
-    elif pos == "center":
-        start_y = max(180, (CANVAS_H - total_text_h) // 2)
-    else:  # bottom
-        start_y = max(180, CANVAS_H - 165 - total_text_h)
-
-    # Draw Headline
-    cur_y = start_y
-    for line in head_lines:
-        draw.text((pad_x, cur_y), line, font=font_head, fill=white)
-        cur_y += head_line_h
-
-    # Accent divider bar
-    cur_y += 10
-    draw.rounded_rectangle([pad_x, cur_y, pad_x + 96, cur_y + 8], radius=4, fill=accent_rgb)
-    cur_y += 28
-
-    # Draw Body
-    for line in body_lines:
-        if line:
-            draw.text((pad_x, cur_y), line, font=font_body, fill=muted)
-        cur_y += body_line_h
-
-    # Bottom footer
-    footer_y = CANVAS_H - 102
-    draw.line([(pad_x, footer_y - 24), (CANVAS_W - pad_x, footer_y - 24)], fill=(148, 163, 184), width=1)
-    if handle:
-        draw.text((pad_x, footer_y), handle, font=font_footer, fill=white)
-
-    right_label = "Save & Share 🔖" if is_last else "Swipe →"
-    r_box = draw.textbbox((0, 0), right_label, font=font_footer)
-    rw = r_box[2] - r_box[0]
-    draw.text((CANVAS_W - pad_x - rw, footer_y), right_label, font=font_footer, fill=accent_rgb)
-
-    buf = io.BytesIO()
-    canvas.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
+    """Entry point utama renderer Carousel (Editorial Minimalist style)."""
+    return render_editorial_slide(
+        headline=headline,
+        body=body,
+        slide_num=slide_num,
+        total_slides=total_slides,
+        bg_image=bg_image,
+        handle=handle,
+        cream_hex=accent_hex,
+        position=position,
+        scrim_darkness=scrim_darkness,
+        cta_badge=cta_badge,
+    )
 
 
 def parse_script_to_slides(script_text: str) -> List[Dict[str, str]]:

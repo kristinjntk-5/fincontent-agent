@@ -496,13 +496,14 @@ with tab_design:
             type=["png", "jpg", "jpeg", "webp"],
             accept_multiple_files=True,
         )
-        handle_ig = st.text_input("Handle / Watermark Instagram", value="@keuanganpekerja")
+        handle_ig = st.text_input("Watermark @handle (Opsional, kosongkan agar bersih)", value="")
+        cta_badge_text = st.text_input("Teks Tombol CTA di Slide Terakhir", value="Save & Share")
     with d_col2:
         pos_mode = st.selectbox(
-            "Posisi Teks di Gambar",
-            ["Otomatis (AI Vision)", "bottom", "center", "top"],
+            "Posisi Teks Slide Isi",
+            ["Otomatis (AI Vision)", "top", "center", "bottom"],
         )
-        accent_color = st.color_picker("Warna Aksen Badge & Garis", value="#FACC15")
+        accent_color = st.color_picker("Warna Headline & Highlight Bar (Warm Cream)", value="#EFE5CE")
 
     if st.button("✨ Render Semua Slide Carousel (1080×1350)", type="primary"):
         clean_slides = edited_df.dropna(how="all").to_dict(orient="records")
@@ -522,7 +523,7 @@ with tab_design:
                         for idx, img in enumerate(bg_images):
                             layout_cache[idx] = designer.analyze_image_layout(img)
                 else:
-                    st.warning("Gemini API Key belum diisi, menggunakan posisi default (`bottom`).")
+                    st.warning("Gemini API Key belum diisi, menggunakan posisi default (`top`).")
 
             rendered_files = []
             total = len(clean_slides)
@@ -531,11 +532,11 @@ with tab_design:
                     bg_img = bg_images[(i - 1) % len(bg_images)] if bg_images else None
                     if pos_mode == "Otomatis (AI Vision)" and bg_images:
                         info = layout_cache.get((i - 1) % len(bg_images), {})
-                        pos_val = str(info.get("position", "bottom"))
-                        dark_val = float(info.get("scrim_darkness", 0.78))
+                        pos_val = str(info.get("position", "top"))
+                        dark_val = float(info.get("scrim_darkness", 0.72))
                     else:
-                        pos_val = "bottom" if pos_mode == "Otomatis (AI Vision)" else pos_mode
-                        dark_val = 0.78
+                        pos_val = "top" if pos_mode == "Otomatis (AI Vision)" else pos_mode
+                        dark_val = 0.72
 
                     png_bytes = render_carousel_slide(
                         headline=str(slide.get("headline", "")),
@@ -547,6 +548,7 @@ with tab_design:
                         accent_hex=accent_color,
                         position=pos_val,
                         scrim_darkness=dark_val,
+                        cta_badge=cta_badge_text.strip(),
                     )
                     rendered_files.append((f"slide_{i:02d}.png", png_bytes))
 
