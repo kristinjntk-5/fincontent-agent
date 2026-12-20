@@ -1,0 +1,415 @@
+import json
+import re
+from typing import Any, Callable, Dict, List, Optional
+
+from google import genai
+from google.genai import types
+
+from tools.search_tool import (
+    fetch_page_summary,
+    get_autocomplete_keywords,
+    get_google_trends_id,
+    search_news,
+    search_web,
+)
+from tools.sheets_tool import ContentBankStorage
+
+
+DEFAULT_MODEL = "gemini-2.5-flash"
+
+
+def _parse_json_response(text: str) -> Dict[str, Any]:
+    """Ekstrak JSON dari respons LLM secara aman."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group(0))
+            except json.JSONDecodeError:
+                pass
+    return {"raw_text": text}
+
+
+class BaseAgent:
+    def __init__(self, api_key: str, model: str = DEFAULT_MODEL):
+        self.client = genai.Client(api_key=api_key)
+        self.model = model
+
+    def _generate_json(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
+        response = self.client.models.generate_content(
+            model=self.model,
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                response_mime_type="application/json",
+                temperature=0.7,
+            ),
+        )
+        return _parse_json_response(response.text or "{}")
+
+
+class TrendAgent(BaseAgent):
+    """Agent 1: Memantau tren Indonesia & mengusulkan ide konten edukasi keuangan pekerja."""
+
+    SYSTEM_PROMPT = """Kamu adalah Trend Strategist khusus konten media sosial (Instagram & TikTok)
+di niche Edukasi Keuangan Pribadi untuk Pekerja Indonesia.
+Tugasmu adalah menganalisis berita ekonomi terbaru, tren Google Indonesia, dan topik yang sedang ramai dibahas pekerja,
+lalu mengubahnya menjadi ide konten yang relevan, praktis, dan berpotensi viral/high-save.
+Selalu balas dalam format JSON valid."""
+
+    def find_trending_ideas(self, focus_keyword: str = "keuangan pekerja gaji", count: int = 5) -> List[Dict[str, str]]:
+        google_trends = get_google_trends_id(limit=10)
+        news_items = search_news(f"{focus_keyword} Indonesia terbaru", max_results=6)
+        web_items = search_web(f"isu keuangan pekerja karyawan indonesia viral {focus_keyword}", max_results=5)
+
+        context = {
+            "google_trends_indonesia": google_trends,
+            "berita_terkini": news_items,
+            "diskusi_web": web_items,
+        }
+
+        user_prompt = f"""Berdasarkan data tren dan berita terkini di bawah ini, buatkan {count} ide konten edukasi keuangan
+yang paling relevan untuk pekerja Indonesia di Instagram (dan bisa diadaptasi ke TikTok).
+Fokus tambahan dari user: "{focus_keyword}"
+
+Data Tren:
+{json.dumps(context, ensure_ascii=False, indent=2)}
+
+Balas dengan JSON berstruktur:
+{{
+  "ideas": [
+    {{
+      "topik": "Judul ide konten yang spesifik dan menarik",
+      "kategori": "Pilih satu: Gaji & Budgeting | Dana Darurat | Utang & Paylater | Investasi Pemula | Pajak & BPJS | Karier & Penghasilan",
+      "sumber_tren": "Alasan singkat kenapa topik ini relevan/ramai sekarang",
+      "rekomendasi_platform": "Instagram | TikTok | Instagram & TikTok",
+      "rekomendasi_format": "Short Video | Carousel Photo"
+    }}
+  ]
+}}"""
+
+        data = self._generate_json(self.SYSTEM_PROMPT, user_prompt)
+        ideas = data.get("ideas", [])
+        return ideas if isinstance(ideas, list) else []
+
+
+class ResearchAgent(BaseAgent):
+    """Agent 2: Melakukan riset informasi mendalam & validasi konteks Indonesia."""
+
+    SYSTEM_PROMPT = """Kamu adalah Financial Content Researcher untuk audiens pekerja Indonesia.
+Tugasmu mengumpulkan fakta, regulasi/aturan lokal (jika ada seperti BPJS, PPh 21, UMR, OJK),
+pain point pekerja, serta contoh simulasi angka realistis (misal gaji Rp4–8 juta/bulan).
+Jangan mengarang angka statistik palsu; gunakan hanya fakta dari hasil pencarian atau simulasi logis yang jelas dilabeli simulasi.
+Selalu balas dalam format JSON valid."""
+
+    def research_topic(self, topic: str, custom_angle: str = "") -> Dict[str, Any]:
+        web_results = search_web(f"{topic} Indonesia pekerja", max_results=6)
+        news_results = search_news(topic, max_results=4)
+
+        page_snippets = []
+        for item in web_results[:2]:
+            url = item.get("url", "")
+            if url:
+                summary = fetch_page_summary(url, max_chars=1500)
+                if summary:
+                    page_snippets.append({"url": url, "content": summary})
+
+        research_context = {
+            "web_results": web_results,
+            "news_results": news_results,
+            "article_excerpts": page_snippets,
+        }
+
+        user_prompt = f"""Lakukan riset mendalam untuk topik konten: "{topic}"
+Angle khusus (jika ada): "{custom_angle}"
+
+Hasil Pencarian:
+{json.dumps(research_context, ensure_ascii=False, indent=2)}
+
+Balas dengan JSON berstruktur:
+{{
+  "ringkasan_fakta": ["poin fakta 1", "poin fakta 2", "poin fakta 3"],
+  "pain_point_pekerja": "Masalah nyata yang dirasakan pekerja terkait topik ini",
+  "angle_konten": "Sudut pandang unik agar konten tidak klise",
+  "contoh_simulasi": "Contoh hitungan/kasus realistis dengan gaji pekerja Indonesia (jika relevan)",
+  "sumber": ["url1", "url2"]
+}}"""
+
+        return self._generate_json(self.SYSTEM_PROMPT, user_prompt)
+
+
+class ScriptwriterAgent(BaseAgent):
+    """Agent 3: Menulis script Short Video (Reels/TikTok) atau Carousel Photo (IG)."""
+
+    SYSTEM_PROMPT = """Kamu adalah Senior Social Media Scriptwriter spesialis edukasi keuangan pekerja Indonesia.
+Kamu ahli membuat konten Instagram (Reels & Carousel) dan TikTok yang punya hook kuat dalam 3 detik pertama,
+bahasa santai namun kredibel, mudah dipahami orang awam, dan mendorong interaksi (save, share, comment).
+Selalu ikuti Brand Voice yang diberikan. Balas dalam format JSON valid."""
+
+    def write_script(
+        self,
+        topic: str,
+        research_brief: Dict[str, Any],
+        platform: str,
+        content_format: str,
+        brand_voice: str,
+    ) -> Dict[str, Any]:
+        is_video = "video" in content_format.lower() or "reels" in content_format.lower()
+
+        if is_video:
+            format_instruction = """Format: SHORT VIDEO (Reels / TikTok, durasi 30-55 detik).
+Struktur JSON output:
+{
+  "format": "Short Video",
+  "estimasi_durasi": "45 detik",
+  "hook_3_detik": "Kalimat pembuka yang bikin orang berhenti scroll",
+  "scenes": [
+    {
+      "bagian": "Hook / Masalah / Solusi / Simulasi / CTA",
+      "durasi": "0-3 detik",
+      "visual_broll": "Arahan visual atau ekspresi kamera",
+      "teks_layar": "Teks singkat yang muncul di layar",
+      "voiceover": "Naskah yang diucapkan"
+    }
+  ],
+  "cta": "Ajakan komentar / save / follow"
+}"""
+        else:
+            format_instruction = """Format: CAROUSEL PHOTO (Instagram 6-8 Slide).
+Aturan penting Carousel: Slide 1 adalah headline hook maksimal 10 kata. Tiap slide isi maksimal 30-40 kata agar desain tidak penuh sesak.
+Struktur JSON output:
+{
+  "format": "Carousel Photo",
+  "jumlah_slide": 7,
+  "slides": [
+    {
+      "slide_ke": 1,
+      "peran": "Cover Hook",
+      "headline": "Judul besar di slide",
+      "isi_teks": "Sub-judul singkat",
+      "catatan_desain": "Saran elemen visual / grafik / ikon"
+    }
+  ],
+  "cta": "Ajakan save & share di slide terakhir"
+}"""
+
+        user_prompt = f"""Buatkan script konten berdasarkan data berikut:
+Topik: {topic}
+Platform Target: {platform}
+
+Brand Voice:
+{brand_voice}
+
+Research Brief:
+{json.dumps(research_brief, ensure_ascii=False, indent=2)}
+
+{format_instruction}"""
+
+        return self._generate_json(self.SYSTEM_PROMPT, user_prompt)
+
+
+class CaptionSEOAgent(BaseAgent):
+    """Agent 4: Menulis Caption & Optimasi Social SEO (Instagram & TikTok)."""
+
+    SYSTEM_PROMPT = """Kamu adalah Social Media Copywriter & Social SEO Specialist untuk Instagram dan TikTok Indonesia.
+Kamu paham cara kerja algoritma pencarian di Instagram & TikTok (penempatan kata kunci di awal caption,
+alt-text untuk carousel, serta kombinasi hashtag yang relevan dan tidak spammy).
+Selalu balas dalam format JSON valid."""
+
+    def generate_caption_and_seo(
+        self,
+        topic: str,
+        platform: str,
+        content_format: str,
+        script_data: Dict[str, Any],
+        brand_voice: str,
+    ) -> Dict[str, Any]:
+        autocomplete = get_autocomplete_keywords(topic)
+        extra_kw = get_autocomplete_keywords(f"cara {topic.split()[0] if topic else 'atur'} gaji")
+
+        user_prompt = f"""Buatkan caption dan optimasi Social SEO untuk konten berikut:
+Topik: {topic}
+Platform: {platform}
+Format: {content_format}
+
+Brand Voice:
+{brand_voice}
+
+Ringkasan Script:
+{json.dumps(script_data, ensure_ascii=False, indent=2)}
+
+Data Riset Keyword Autocomplete (apa yang sering dicari orang Indonesia):
+{json.dumps(autocomplete + extra_kw, ensure_ascii=False)}
+
+Balas dengan JSON berstruktur:
+{{
+  "caption_utama": "Caption lengkap dengan hook baris pertama, isi nilai tambah, spasi rapi, dan CTA diskusi",
+  "caption_singkat": "Alternatif caption pendek (2-3 kalimat) yang punchy",
+  "primary_keyword": "1 kata kunci utama untuk SEO",
+  "secondary_keywords": ["keyword 2", "keyword 3", "keyword 4"],
+  "alt_text": "Deskripsi alt-text SEO jika format Carousel (atau deskripsi ringkas video)",
+  "hashtags": ["#hashtag1", "#hashtag2", "#hashtag3", "#hashtag4", "#hashtag5"]
+}}"""
+
+        return self._generate_json(self.SYSTEM_PROMPT, user_prompt)
+
+
+class ContentOrchestrator:
+    """Mengorkestrasi kolaborasi antar-agent dan sinkronisasi ke Bank Konten."""
+
+    def __init__(self, api_key: str, model: str = DEFAULT_MODEL):
+        self.trend_agent = TrendAgent(api_key=api_key, model=model)
+        self.research_agent = ResearchAgent(api_key=api_key, model=model)
+        self.script_agent = ScriptwriterAgent(api_key=api_key, model=model)
+        self.seo_agent = CaptionSEOAgent(api_key=api_key, model=model)
+
+    def discover_and_save_trends(
+        self,
+        storage: ContentBankStorage,
+        focus_keyword: str = "keuangan pekerja gaji",
+        count: int = 5,
+    ) -> Dict[str, Any]:
+        ideas = self.trend_agent.find_trending_ideas(focus_keyword=focus_keyword, count=count)
+        added = []
+        skipped = []
+
+        for idea in ideas:
+            topic = idea.get("topik", "").strip()
+            if not topic:
+                continue
+            if storage.topic_exists(topic):
+                skipped.append(topic)
+                continue
+
+            row_id = storage.add_entry({
+                "topik": topic,
+                "kategori": idea.get("kategori", "Edukasi Keuangan"),
+                "sumber_tren": idea.get("sumber_tren", "Trend Agent"),
+                "platform": idea.get("rekomendasi_platform", "Instagram"),
+                "format": idea.get("rekomendasi_format", "Carousel Photo"),
+                "status": "Idea",
+            })
+            idea["id"] = row_id
+            added.append(idea)
+
+        return {"added": added, "skipped": skipped, "total_found": len(ideas)}
+
+    def run_production_pipeline(
+        self,
+        topic: str,
+        platform: str,
+        content_format: str,
+        brand_voice: str,
+        storage: ContentBankStorage,
+        custom_angle: str = "",
+        existing_row_id: Optional[str] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> Dict[str, Any]:
+        if on_progress:
+            on_progress("1/4 — Research Agent sedang mencari fakta & data terbaru...")
+        research_brief = self.research_agent.research_topic(topic=topic, custom_angle=custom_angle)
+
+        if on_progress:
+            on_progress("2/4 — Scriptwriter Agent sedang menyusun naskah...")
+        script_data = self.script_agent.write_script(
+            topic=topic,
+            research_brief=research_brief,
+            platform=platform,
+            content_format=content_format,
+            brand_voice=brand_voice,
+        )
+
+        if on_progress:
+            on_progress("3/4 — Caption & SEO Agent sedang meracik caption & kata kunci...")
+        seo_data = self.seo_agent.generate_caption_and_seo(
+            topic=topic,
+            platform=platform,
+            content_format=content_format,
+            script_data=script_data,
+            brand_voice=brand_voice,
+        )
+
+        if on_progress:
+            on_progress("4/4 — Menyimpan hasil ke Bank Konten...")
+
+        research_str = self._format_research_text(research_brief)
+        script_str = self._format_script_text(script_data)
+        caption_str = seo_data.get("caption_utama", "")
+        kw_list = [seo_data.get("primary_keyword", "")] + seo_data.get("secondary_keywords", [])
+        seo_kw_str = ", ".join([k for k in kw_list if k])
+        hashtags_str = " ".join(seo_data.get("hashtags", []))
+
+        payload = {
+            "topik": topic,
+            "platform": platform,
+            "format": content_format,
+            "status": "Draft",
+            "research_brief": research_str,
+            "script": script_str,
+            "caption": caption_str,
+            "seo_keywords": seo_kw_str,
+            "hashtags": hashtags_str,
+        }
+
+        if existing_row_id:
+            storage.update_entry(existing_row_id, payload)
+            row_id = existing_row_id
+        else:
+            row_id = storage.add_entry(payload)
+
+        return {
+            "row_id": row_id,
+            "research_brief": research_brief,
+            "script": script_data,
+            "seo": seo_data,
+            "formatted_research": research_str,
+            "formatted_script": script_str,
+        }
+
+    @staticmethod
+    def _format_research_text(research: Dict[str, Any]) -> str:
+        lines = []
+        facts = research.get("ringkasan_fakta", [])
+        if facts:
+            lines.append("FAKTA UTAMA:")
+            for f in facts:
+                lines.append(f"- {f}")
+        if research.get("pain_point_pekerja"):
+            lines.append(f"\nPAIN POINT PEKERJA:\n{research['pain_point_pekerja']}")
+        if research.get("angle_konten"):
+            lines.append(f"\nANGLE KONTEN:\n{research['angle_konten']}")
+        if research.get("contoh_simulasi"):
+            lines.append(f"\nSIMULASI:\n{research['contoh_simulasi']}")
+        return "\n".join(lines) if lines else json.dumps(research, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _format_script_text(script: Dict[str, Any]) -> str:
+        lines = []
+        if "scenes" in script:
+            lines.append(f"HOOK (0-3 DETIK): {script.get('hook_3_detik', '')}\n")
+            for idx, s in enumerate(script.get("scenes", []), 1):
+                lines.append(
+                    f"[Scene {idx} | {s.get('bagian', '')} | {s.get('durasi', '')}]\n"
+                    f"Visual: {s.get('visual_broll', '')}\n"
+                    f"Teks Layar: {s.get('teks_layar', '')}\n"
+                    f"VO: {s.get('voiceover', '')}\n"
+                )
+            lines.append(f"CTA: {script.get('cta', '')}")
+        elif "slides" in script:
+            for s in script.get("slides", []):
+                lines.append(
+                    f"[Slide {s.get('slide_ke', '')} - {s.get('peran', '')}]\n"
+                    f"Headline: {s.get('headline', '')}\n"
+                    f"Isi: {s.get('isi_teks', '')}\n"
+                    f"Desain: {s.get('catatan_desain', '')}\n"
+                )
+            lines.append(f"CTA: {script.get('cta', '')}")
+        else:
+            return json.dumps(script, ensure_ascii=False, indent=2)
+        return "\n".join(lines)
