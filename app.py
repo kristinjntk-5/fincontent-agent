@@ -99,6 +99,21 @@ with st.sidebar:
         if storage.connection_error:
             st.warning(f"Detail koneksi Sheets: {storage.connection_error}")
 
+    if gemini_api_key or sheet_url or sa_info:
+        with st.expander("🔑 Simpan Permanen (Copy ke Secrets)"):
+            st.caption("Klik ikon Copy di pojok kanan kotak, lalu paste ke **Streamlit Cloud → Settings → Secrets**.")
+            toml_lines = []
+            if gemini_api_key:
+                toml_lines.append(f"GEMINI_API_KEY = {json.dumps(gemini_api_key)}")
+            if sheet_url:
+                toml_lines.append(f"GOOGLE_SHEET_URL = {json.dumps(sheet_url)}")
+            if sa_info:
+                toml_lines.append("")
+                toml_lines.append("[gcp_service_account]")
+                for k, v in sa_info.items():
+                    toml_lines.append(f"{k} = {json.dumps(v)}")
+            st.code("\n".join(toml_lines), language="toml")
+
 
 # --- HEADER ---
 st.title("💸 FinContent AI — Studio Konten Keuangan Pekerja")
