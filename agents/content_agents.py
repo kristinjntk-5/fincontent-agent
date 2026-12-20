@@ -20,6 +20,7 @@ ROLE_MODELS = {
     "research": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
     "scriptwriter": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
     "seo": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    "qa": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
 }
 
 
@@ -281,6 +282,53 @@ Balas dengan JSON berstruktur:
         return self._generate_json(self.SYSTEM_PROMPT, user_prompt)
 
 
+class QAAgent(BaseAgent):
+    """Agent 5: Melakukan QA/QC kualitas naskah, kepatuhan brand voice, dan keamanan klaim keuangan."""
+    role_key = "qa"
+
+    SYSTEM_PROMPT = """Kamu adalah Quality Assurance & Brand Editor untuk konten edukasi keuangan pekerja Indonesia.
+Tugasmu memeriksa hasil script dan caption sebelum tayang:
+1. Kesesuaian dengan Brand Voice (ramah, suportif, realistis, tidak menggurui).
+2. Kepatuhan & Keamanan Finansial (tidak ada janji cepat kaya, tidak ada ajakan beli saham/kripto tertentu).
+3. Kekuatan Hook & Keterbacaan Format (video < 60 detik atau carousel ringkas tidak penuh teks).
+4. Keselarasan antara Script, Caption, dan SEO Keywords.
+Selalu balas dalam format JSON valid."""
+
+    def review_content(
+        self,
+        topic: str,
+        platform: str,
+        content_format: str,
+        brand_voice: str,
+        script_data: Dict[str, Any],
+        seo_data: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        user_prompt = f"""Lakukan QA/QC menyeluruh pada paket konten berikut:
+Topik: {topic}
+Platform: {platform}
+Format: {content_format}
+
+Brand Voice:
+{brand_voice}
+
+Script:
+{json.dumps(script_data, ensure_ascii=False, indent=2)}
+
+Caption & SEO:
+{json.dumps(seo_data, ensure_ascii=False, indent=2)}
+
+Balas dengan JSON berstruktur:
+{{
+  "skor_kualitas": 88,
+  "status_kelayakan": "Siap Tayang | Perlu Revisi Ringan",
+  "kelebihan": ["poin kelebihan 1", "poin kelebihan 2"],
+  "catatan_revisi": ["catatan spesifik jika ada yang perlu diperbaiki, atau kosongkan jika sudah oke"],
+  "revisi_hook_alternatif": "1 alternatif hook pembuka yang lebih tajam"
+}}"""
+
+        return self._generate_json(self.SYSTEM_PROMPT, user_prompt)
+
+
 class ContentOrchestrator:
     """Mengorkestrasi kolaborasi antar-agent dan sinkronisasi ke Bank Konten."""
 
@@ -289,6 +337,7 @@ class ContentOrchestrator:
         self.research_agent = ResearchAgent(api_key=api_key, model=model)
         self.script_agent = ScriptwriterAgent(api_key=api_key, model=model)
         self.seo_agent = CaptionSEOAgent(api_key=api_key, model=model)
+        self.qa_agent = QAAgent(api_key=api_key, model=model)
 
     def discover_and_save_trends(
         self,
@@ -333,11 +382,11 @@ class ContentOrchestrator:
         on_progress: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         if on_progress:
-            on_progress("1/4 — Research Agent sedang mencari fakta & data terbaru...")
+            on_progress("1/5 — Research Agent sedang mencari fakta & data terbaru...")
         research_brief = self.research_agent.research_topic(topic=topic, custom_angle=custom_angle)
 
         if on_progress:
-            on_progress("2/4 — Scriptwriter Agent sedang menyusun naskah...")
+            on_progress("2/5 — Scriptwriter Agent sedang menyusun naskah...")
         script_data = self.script_agent.write_script(
             topic=topic,
             research_brief=research_brief,
@@ -347,7 +396,7 @@ class ContentOrchestrator:
         )
 
         if on_progress:
-            on_progress("3/4 — Caption & SEO Agent sedang meracik caption & kata kunci...")
+            on_progress("3/5 — Caption & SEO Agent sedang meracik caption & kata kunci...")
         seo_data = self.seo_agent.generate_caption_and_seo(
             topic=topic,
             platform=platform,
@@ -357,7 +406,18 @@ class ContentOrchestrator:
         )
 
         if on_progress:
-            on_progress("4/4 — Menyimpan hasil ke Bank Konten...")
+            on_progress("4/5 — QA/QC Agent sedang mengecek kualitas & brand voice...")
+        qa_data = self.qa_agent.review_content(
+            topic=topic,
+            platform=platform,
+            content_format=content_format,
+            brand_voice=brand_voice,
+            script_data=script_data,
+            seo_data=seo_data,
+        )
+
+        if on_progress:
+            on_progress("5/5 — Menyimpan hasil ke Bank Konten...")
 
         research_str = self._format_research_text(research_brief)
         script_str = self._format_script_text(script_data)
@@ -389,6 +449,7 @@ class ContentOrchestrator:
             "research_brief": research_brief,
             "script": script_data,
             "seo": seo_data,
+            "qa": qa_data,
             "formatted_research": research_str,
             "formatted_script": script_str,
         }

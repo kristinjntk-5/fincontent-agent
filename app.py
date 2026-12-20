@@ -120,6 +120,7 @@ with st.sidebar:
             "- **Research Agent:** `gemini-3.8-flash` *(analisis & riset kuat)*\n"
             "- **Scriptwriter Agent:** `gemini-4-hydrogen` *(kreatif & storytelling)*\n"
             "- **Caption & SEO Agent:** `gemini-4-hydrogen` *(copywriting natural)*\n"
+            "- **QA / QC Agent:** `gemini-3.8-flash` *(cek kualitas & brand voice)*\n"
             "\n*Dilengkapi auto-fallback jika kuota harian salah satu model penuh.*"
         )
 
@@ -278,7 +279,12 @@ with tab_create:
         st.divider()
         st.subheader("📄 Hasil Produksi Konten")
 
-        res_tab1, res_tab2, res_tab3 = st.tabs(["📜 Script Siap Pakai", "✍️ Caption & Social SEO", "🔎 Research Brief"])
+        res_tab1, res_tab2, res_tab3, res_tab4 = st.tabs([
+            "📜 Script Siap Pakai",
+            "✍️ Caption & Social SEO",
+            "🔎 Research Brief",
+            "✅ QA / QC Review",
+        ])
 
         with res_tab1:
             st.text_area("Script (siap copy)", value=out["formatted_script"], height=360)
@@ -311,6 +317,32 @@ with tab_create:
                 st.markdown("**Sumber Referensi:**")
                 for src in sources:
                     st.write(f"- {src}")
+
+        with res_tab4:
+            qa = out.get("qa", {})
+            q_col1, q_col2 = st.columns(2)
+            with q_col1:
+                st.metric("Skor Kualitas Konten", f"{qa.get('skor_kualitas', '-')}/100")
+            with q_col2:
+                status_qa = qa.get("status_kelayakan", "-")
+                if "siap" in str(status_qa).lower():
+                    st.success(f"Status: **{status_qa}**")
+                else:
+                    st.warning(f"Status: **{status_qa}**")
+
+            if qa.get("kelebihan"):
+                st.markdown("**Kelebihan:**")
+                for k in qa["kelebihan"]:
+                    st.write(f"✅ {k}")
+
+            if qa.get("catatan_revisi"):
+                st.markdown("**Catatan Revisi:**")
+                for c in qa["catatan_revisi"]:
+                    st.write(f"⚠️ {c}")
+
+            if qa.get("revisi_hook_alternatif"):
+                st.markdown("**Alternatif Hook Lebih Tajam:**")
+                st.info(qa["revisi_hook_alternatif"])
 
 
 # --- TAB 3: BANK KONTEN ---
