@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
-from PIL import Image
+from PIL import Image, ImageOps
 
 from agents.content_agents import CarouselDesignAgent, ContentOrchestrator
 from tools.carousel_renderer import (
@@ -513,15 +513,16 @@ with tab_design:
             bg_images: List[Image.Image] = []
             if uploaded_photos:
                 for up in uploaded_photos:
-                    bg_images.append(Image.open(up))
+                    bg_images.append(ImageOps.exif_transpose(Image.open(up)))
 
             layout_cache: Dict[int, Dict[str, Any]] = {}
             if pos_mode == "Otomatis (AI Vision)" and bg_images:
                 if gemini_api_key:
-                    with st.spinner("AI Vision (`gemini-helium`) sedang menganalisis area kosong di foto Anda..."):
+                    with st.spinner(f"AI Vision sedang menganalisis {len(bg_images)} foto sekaligus..."):
                         designer = CarouselDesignAgent(api_key=gemini_api_key)
-                        for idx, img in enumerate(bg_images):
-                            layout_cache[idx] = designer.analyze_image_layout(img)
+                        batch_layouts = designer.analyze_batch_layouts(bg_images)
+                        for idx, info in enumerate(batch_layouts):
+                            layout_cache[idx] = info
                 else:
                     st.warning("Gemini API Key belum diisi, menggunakan posisi default (`top`).")
 

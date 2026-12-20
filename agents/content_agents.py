@@ -386,6 +386,59 @@ Balas dalam format JSON:
                 continue
         return {"position": "bottom", "scrim_darkness": 0.78, "reason": "Menggunakan layout default (bawah)."}
 
+    def analyze_batch_layouts(self, pil_images: List[Any]) -> List[Dict[str, Any]]:
+        """Menganalisis banyak foto sekaligus dalam 1 panggilan API dengan thumbnail ringan."""
+        if not pil_images:
+            return []
+
+        thumbs = []
+        for img in pil_images:
+            thumb = img.convert("RGB").copy()
+            thumb.thumbnail((384, 384))
+            thumbs.append(thumb)
+
+        prompt = f"""Analisis {len(thumbs)} foto ini secara berurutan (Foto 1 sampai Foto {len(thumbs)}) untuk slide Carousel Instagram (4:5).
+Untuk SETIAP foto, tentukan:
+- "position": area paling kosong/aman untuk teks ("top" | "center" | "bottom").
+- "scrim_darkness": angka 0.55 sampai 0.88.
+- "reason": alasan singkat bahasa Indonesia.
+
+Balas JSON valid berstruktur:
+{{
+  "layouts": [
+    {{"index": 1, "position": "top", "scrim_darkness": 0.72, "reason": "..."}}
+  ]
+}}"""
+        contents: List[Any] = [prompt]
+        for idx, t in enumerate(thumbs, 1):
+            contents.append(f"Foto {idx}:")
+            contents.append(t)
+
+        for candidate in self.model_candidates:
+            try:
+                config_kwargs: Dict[str, Any] = {
+                    "system_instruction": self.SYSTEM_PROMPT,
+                    "response_mime_type": "application/json",
+                    "temperature": 0.3,
+                }
+                if candidate == "gemini-helium":
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+
+                response = self.client.models.generate_content(
+                    model=candidate,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+                self.active_model = candidate
+                data = _parse_json_response(response.text or "{}")
+                layouts = data.get("layouts", [])
+                if isinstance(layouts, list) and len(layouts) >= len(thumbs):
+                    return layouts[: len(thumbs)]
+            except Exception:
+                continue
+
+        return [{"position": "top", "scrim_darkness": 0.72, "reason": "Layout default (atas)."} for _ in thumbs]
+
 
 class ContentOrchestrator:
     """Mengorkestrasi kolaborasi antar-agent dan sinkronisasi ke Bank Konten."""
